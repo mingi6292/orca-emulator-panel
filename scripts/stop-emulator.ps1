@@ -1,38 +1,55 @@
-﻿# 켜져 있는 Android 에뮬레이터를 모두 끈다. 실기기는 건드리지 않는다.
-# 마지막 줄 결과 코드(ASCII): STOPPED: <serial> | STOPPED_FORCED: <serial> | NOT_RUNNING | NO_SDK: <경로>
+﻿# 설정한 AVD(비면 `emulator -list-avds`의 첫 번째)의 에뮬레이터만 끈다.
+# 다른 AVD의 에뮬레이터와 실기기(USB·무선)는 건드리지 않는다.
+# 마지막 줄 결과 코드:
+#   STOPPED: <AVD> (<serial>) | STOPPED_FORCED: <AVD> (<serial>) | STOP_FAILED: <AVD> (<serial>)
+#   NOT_RUNNING: <AVD> [(other emulators left running: <serial>)] | NO_SDK: <경로> | NO_AVD | AVD_NOT_FOUND | BUSY
 param(
+    [string]$Avd = "",
     # 비우면 ANDROID_HOME, ANDROID_SDK_ROOT, %LOCALAPPDATA%\Android\Sdk 순서로 찾는다.
     [string]$Sdk = ""
 )
 
-function Resolve-Sdk([string]$Given) {
-    foreach ($candidate in @($Given, $env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, (Join-Path $env:LOCALAPPDATA "Android\Sdk"))) {
-        if ($candidate -and (Test-Path -LiteralPath $candidate)) { return $candidate }
-    }
-    return $null
-}
+. (Join-Path $PSScriptRoot 'emulator-common.ps1')
 
 $sdk = Resolve-Sdk $Sdk
-if (-not $sdk) { Write-Output "NO_SDK: ANDROID_HOME / ANDROID_SDK_ROOT / %LOCALAPPDATA%\Android\Sdk"; exit 1 }
-$adb = Join-Path $sdk "platform-tools\adb.exe"
-if (-not (Test-Path -LiteralPath $adb)) { Write-Output "NO_SDK: $adb"; exit 1 }
+if (-not $sdk) { Finish 'NO_SDK: ANDROID_HOME / ANDROID_SDK_ROOT / %LOCALAPPDATA%\Android\Sdk' 1 }
+$adb = Join-Path $sdk 'platform-tools\adb.exe'
+$emulator = Join-Path $sdk 'emulator\emulator.exe'
+if (-not (Test-Path -LiteralPath $emulator)) { Finish "NO_SDK: $emulator" 1 }
 
-$emus = @(& $adb devices 2>$null | Select-String "^(emulator-\d+)\s" | ForEach-Object { $_.Matches[0].Groups[1].Value })
-if ($emus.Count -eq 0) {
-    Write-Output "NOT_RUNNING"
-    exit 0
+Enter-Job 'stop'
+$Avd = Resolve-Avd $emulator $Avd
+
+$all = @(Get-Emulators $adb)
+$mine = @($all | Where-Object { $_.Avd -eq $Avd })
+if ($mine.Count -eq 0) {
+    $others = @($all | ForEach-Object { $_.Serial })
+    if ($others.Count -gt 0) { Finish "NOT_RUNNING: $Avd (other emulators left running: $($others -join ', '))" 0 }
+    Finish "NOT_RUNNING: $Avd" 0
 }
+$serials = @($mine | ForEach-Object { $_.Serial })
+$label = "$Avd ($($serials -join ', '))"
 
-foreach ($e in $emus) { & $adb -s $e emu kill 2>$null | Out-Null }
+function Get-Left { @(& $adb devices 2>$null | Select-String '^(emulator-\d+)\s' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Where-Object { $serials -contains $_ }) }
+
+# 프로세스 PID는 끄기 전에 잡아 둔다(꺼지는 중에는 포트가 닫혀 찾을 수 없다).
+$pids = @()
+foreach ($s in $serials) { $pids += Get-EmulatorPids $s $sdk }
+$pids += @(Get-AvdProcesses $sdk $Avd | ForEach-Object { [int]$_.ProcessId })
+$pids = @($pids | Sort-Object -Unique)
+
+foreach ($s in $serials) { & $adb -s $s emu kill 2>$null | Out-Null }
 
 for ($i = 0; $i -lt 30; $i++) {
     Start-Sleep -Seconds 1
-    $left = & $adb devices 2>$null | Select-String "^emulator-\d+\s"
-    if (-not $left) { Write-Output "STOPPED: $($emus -join ', ')"; exit 0 }
+    if ((Get-Left).Count -eq 0) { Finish "STOPPED: $label" 0 }
 }
 
-# adb로 안 꺼지면 에뮬레이터 프로세스를 직접 끝낸다.
-Get-Process -Name "qemu-system-*", "emulator" -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Seconds 2
-Write-Output "STOPPED_FORCED: $($emus -join ', ')"
-exit 0
+# adb로 안 꺼지면 이 에뮬레이터의 프로세스(위에서 PID로 특정한 것)만 강제로 끝낸다.
+foreach ($p in $pids) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }
+for ($i = 0; $i -lt 10; $i++) {
+    Start-Sleep -Seconds 1
+    $alive = @($pids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+    if ((Get-Left).Count -eq 0 -and $alive.Count -eq 0) { Finish "STOPPED_FORCED: $label" 0 }
+}
+Finish "STOP_FAILED: $label" 1

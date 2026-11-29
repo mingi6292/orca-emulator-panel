@@ -23,6 +23,7 @@ declare module 'node:child_process' {
 
 declare module 'node:fs' {
   export function existsSync(path: string): boolean
+  export function readFileSync(path: string, encoding: 'utf8'): string
 }
 
 declare module 'node:path' {
@@ -33,4 +34,9 @@ declare module 'node:url' {
   export function fileURLToPath(url: string | URL): string
 }
 
-declare const process: { readonly env: Record<string, string | undefined>; readonly execPath: string }
+declare const process: {
+  readonly env: Record<string, string | undefined>
+  readonly execPath: string
+  /** Signal 0 only tests that the process exists. */
+  kill(pid: number, signal?: number | string): boolean
+}

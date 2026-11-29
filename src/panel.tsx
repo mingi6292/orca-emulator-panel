@@ -20,7 +20,14 @@ const pending = atom(false)
 /** Kept across panel runs and worker restarts. */
 const lastResult = atom<LastResult | null>('lastResult', null, { persist: 'plugin' })
 
+/** True when `next` began after `prev`: answers and posts can arrive out of order. */
+export function newer(next: EmulatorStatus, prev: EmulatorStatus | null): boolean {
+  if (!prev) return true
+  return next.at !== prev.at ? next.at > prev.at : next.seq > prev.seq
+}
+
 function apply(next: EmulatorStatus): void {
+  if (!newer(next, read(status))) return
   set(status, next)
   const prev = read(lastResult)
   if (next.last && (!prev || next.last.at > prev.at)) set(lastResult, next.last)
@@ -51,11 +58,22 @@ function stateBadge(s: EmulatorStatus | null) {
   return <Badge tone="neutral">꺼짐</Badge>
 }
 
+function deviceLine(s: EmulatorStatus | null): string {
+  if (!s || s.devices.length === 0) return '연결된 에뮬레이터 없음'
+  return s.devices.map((d) => `${d.serial} (${d.state}${d.avd ? `, ${d.avd}` : ''})`).join(', ')
+}
+
+function avdLine(s: EmulatorStatus): string {
+  if (s.avd) return `AVD: ${s.avd}`
+  return s.target ? `AVD: 자동 → ${s.target} (emulator -list-avds의 첫 번째)` : 'AVD: 자동 (emulator -list-avds의 첫 번째)'
+}
+
 export default function Panel() {
   const s = read(status)
   const last = read(lastResult)
   const waiting = read(pending)
   const busy = s?.busy ?? null
+  // While a request, a script or a boot is in progress, [켜기] stays closed so it cannot run twice.
   const disabled = waiting || busy !== null || s === null
   return (
     <Stack gap="md">
@@ -64,15 +82,15 @@ export default function Panel() {
         {stateBadge(s)}
       </Row>
       <Text muted size="xs">
-        {s && s.devices.length > 0 ? s.devices.map((d) => `${d.serial} (${d.state})`).join(', ') : '연결된 에뮬레이터 없음'}
+        {deviceLine(s)}
       </Text>
       {s ? (
         <Text muted size="xs">
-          {s.avd ? `AVD: ${s.avd}` : 'AVD: 자동 (emulator -list-avds의 첫 번째)'}
+          {avdLine(s)}
         </Text>
       ) : null}
       <Row gap="xs">
-        <Button icon="play" tone="success" disabled={disabled || s?.state === 'on'} onPress={() => call('emulator.start')}>
+        <Button icon="play" tone="success" disabled={disabled || s?.state !== 'off'} onPress={() => call('emulator.start')}>
           켜기
         </Button>
         <Button icon="stop" tone="danger" variant="outline" disabled={disabled || s?.state === 'off'} onPress={() => call('emulator.stop')}>
@@ -87,8 +105,13 @@ export default function Panel() {
           {s.error}
         </Text>
       ) : null}
+      {s?.notice ? (
+        <Text tone="warning" size="xs">
+          {s.notice}
+        </Text>
+      ) : null}
       <Text size="xs" tone={last ? (last.ok ? 'neutral' : 'danger') : 'neutral'} muted={!last}>
-        {busy === 'start' ? '켜는 중… (부팅 완료까지 최대 3분)' : busy === 'stop' ? '끄는 중…' : last ? `마지막 결과: ${last.line}` : '마지막 결과: 없음'}
+        {busy === 'start' ? '켜는 중… (부팅 완료까지 약 3분)' : busy === 'stop' ? '끄는 중…' : last ? `마지막 결과: ${last.line}` : '마지막 결과: 없음'}
       </Text>
     </Stack>
   )
