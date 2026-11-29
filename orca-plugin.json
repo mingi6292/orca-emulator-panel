@@ -1,0 +1,44 @@
+{
+  "manifestVersion": 2,
+  "id": "emulator-panel",
+  "name": "에뮬레이터",
+  "version": "0.2.0",
+  "description": "사이드바에서 Android 에뮬레이터를 켜고 끄는 패널 (Windows 전용). Android SDK와 AVD가 필요하다.",
+  "repository": "https://github.com/mingi6292/orca-emulator-panel",
+  "engines": {
+    "orca": ">=1.4.274"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "emulator",
+        "title": "에뮬레이터",
+        "icon": {
+          "path": "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1 -2 2H7a2 2 0 0 1 -2 -2V4a2 2 0 0 1 2 -2z M12 18h.01",
+          "mode": "stroke"
+        },
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "avd",
+        "title": "AVD 이름",
+        "description": "[켜기]로 띄울 AVD. 비워 두면 `emulator -list-avds`의 첫 번째 AVD를 쓴다.",
+        "type": "string",
+        "default": "",
+        "maxLength": 200,
+        "placeholder": "예: Pixel_8"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
