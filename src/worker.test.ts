@@ -26,7 +26,7 @@ import {
   type ScriptName
 } from './emulator'
 import type { EmulatorDevice, EmulatorStatus } from './protocol'
-import { createWorker, resultText, SET_WAIT_MS, START_TIMEOUT_MS, type WorkerDeps } from './worker'
+import { createWorker, resultText, START_TIMEOUT_MS, type WorkerDeps } from './worker'
 
 // --- parsers ---
 
@@ -186,7 +186,8 @@ function fakes(devices: EmulatorDevice[] = []) {
       new Promise<RunResult>((finish, fail) => {
         runs.push({ name, args, timeoutMs, finish, fail })
       }),
-    now: () => ++clock
+    now: () => ++clock,
+    debug: false
   }
   return { deps, runs, state }
 }
@@ -452,33 +453,37 @@ test('every status is stamped later than the one before', async () => {
   assert.ok(b.at > a.at && b.seq > a.seq)
 })
 
-test('a pick shows at once even when the host still answers the old setting', async () => {
+test('a pick reaches every open panel, and its own change event keeps it', async () => {
   const { deps } = fakes()
   const worker = await start(deps, { avd: A })
-  // Orca can keep answering the value from before the worker's own write.
-  await worker.host.respond('settings.get', { settings: { avd: A } })
   const picked = await worker.request('emulator.select', { avd: B })
   assert.equal(picked.selected, B)
-  assert.equal((await worker.request('emulator.status')).selected, B)
-  // The change event of its own write (with the host still answering A) does not undo the pick.
-  await settle()
-  assert.equal((await worker.request('emulator.status')).selected, B)
   assert.equal((worker.posts.at(-1)?.payload as EmulatorStatus).selected, B, 'every panel hears the pick')
+  await settle()
+  assert.equal((worker.posts.at(-1)?.payload as EmulatorStatus).selected, B)
+  assert.equal((await worker.request('emulator.status')).selected, B)
   const back = await worker.request('emulator.select', { avd: A })
   assert.equal(back.selected, A)
 })
 
-test('a pick answers the panel even when settings.set never answers', async () => {
+test('a pick that cannot be saved keeps the selection and says why', async () => {
   const { deps } = fakes()
-  // Orca can write the setting and leave the worker's settings.set unanswered.
-  const hanging = (orca: OrcaWorkerApi): void =>
-    createWorker(deps)({ ...orca, settings: { ...orca.settings, get: (...args: []) => orca.settings.get(...args), set: () => new Promise<void>(() => undefined) } } as OrcaWorkerApi)
-  const worker = await mountWorker({ default: hanging }, { host: mockHost({ capabilities: ['settings:own'], settings: { avd: A } }) })
-  const began = Date.now()
-  const picked = await worker.request('emulator.select', { avd: B })
-  assert.equal(picked.selected, B)
-  const took = Date.now() - began
-  assert.ok(took >= SET_WAIT_MS - 100 && took < SET_WAIT_MS + 1_000, String(took))
-  assert.ok(worker.logs.some((l) => l.includes('답하지 않음')), worker.logs.join(' | '))
-  assert.equal((await worker.request('emulator.status')).selected, B)
+  const failing = (orca: OrcaWorkerApi): void =>
+    createWorker(deps)({ ...orca, settings: { ...orca.settings, set: () => Promise.reject(new Error('disk full')) } } as OrcaWorkerApi)
+  const worker = await mountWorker({ default: failing }, { host: mockHost({ capabilities: ['settings:own'], settings: { avd: A } }) })
+  const answer = await worker.request('emulator.select', { avd: B })
+  assert.equal(answer.selected, A)
+  assert.ok(answer.notice?.includes('선택을 저장하지 못함: disk full'), answer.notice)
+})
+
+test('the pick trace is logged only when debug logs are on', async () => {
+  for (const debug of [false, true]) {
+    const { deps } = fakes()
+    const worker = await start({ ...deps, debug }, { avd: A })
+    await worker.request('emulator.status', { refresh: true })
+    await worker.request('emulator.select', { avd: B })
+    await settle()
+    const traced = worker.logs.filter((l) => /select |status: |설정 변경 이벤트/.test(l))
+    assert.equal(traced.length > 0, debug, worker.logs.join(' | '))
+  }
 })

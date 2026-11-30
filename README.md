@@ -24,7 +24,7 @@
 
 ```sh
 orca plugin install mingi6292/orca-emulator-panel --json
-# 특정 버전:  orca plugin install mingi6292/orca-emulator-panel@v0.4.5 --json
+# 특정 버전:  orca plugin install mingi6292/orca-emulator-panel@v0.4.6 --json
 # Git URL:    orca plugin install https://github.com/mingi6292/orca-emulator-panel --json
 ```
 
@@ -129,6 +129,9 @@ orca plugin check . --json
 orca plugin validate . --json
 orca plugin dev watch . --check --shot ./.orca/shots --json
 ```
+
+기기 선택·[새로고침]·설정 변경 때의 worker 판단을 `orca plugin logs mingi6292.emulator-panel`에서 보려면
+환경 변수 `ORCA_EMULATOR_PANEL_DEBUG=1`을 둔 채 Orca를 시작하세요. 평소에는 켜기·끄기 결과와 오류만 남깁니다.
 
 테스트는 PowerShell·adb·에뮬레이터를 실행하지 않습니다. worker 핸들러는 프로세스 함수를 가짜로 바꿔(`createWorker(deps)`) 검사합니다.
 

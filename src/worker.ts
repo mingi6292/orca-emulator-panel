@@ -33,18 +33,6 @@ export const STOP_TIMEOUT_MS = 2 * 60_000
 
 type Kind = 'start' | 'stop'
 
-/** How long [기기 선택] waits for `settings.set` before it answers the panel anyway. */
-export const SET_WAIT_MS = 3_000
-
-/** `promise`'s value, or `'slow'` when it takes longer than `ms`; the timer never outlives it. */
-function within<T>(promise: Promise<T>, ms: number): Promise<T | 'slow'> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const slow = new Promise<'slow'>((resolve) => {
-    timer = setTimeout(() => resolve('slow'), ms)
-  })
-  return Promise.race([promise, slow]).finally(() => clearTimeout(timer))
-}
-
 export type WorkerDeps = {
   sdkRoot(): string | null
   readDevices(sdk: string | null): Promise<{ devices: EmulatorDevice[]; error?: string }>
@@ -53,6 +41,8 @@ export type WorkerDeps = {
   readJobs(): Job[]
   runScript(name: ScriptName, args: readonly string[], timeoutMs: number): Promise<RunResult>
   now(): number
+  /** Also log the trace of picks, refreshes and setting changes (env `ORCA_EMULATOR_PANEL_DEBUG=1`). */
+  debug: boolean
 }
 
 export const realDeps: WorkerDeps = {
@@ -61,7 +51,8 @@ export const realDeps: WorkerDeps = {
   listAvds,
   readJobs,
   runScript,
-  now: () => Date.now()
+  now: () => Date.now(),
+  debug: process.env.ORCA_EMULATOR_PANEL_DEBUG === '1'
 }
 
 const LABEL = { start: '켜기', stop: '끄기' } as const
@@ -99,23 +90,14 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
     let seq = 0
     /** `emulator -list-avds`, read when the panel opens and on [새로고침] only. */
     let avdList: string[] | null = null
-    /**
-     * The AVD this worker last saved with [기기 선택]. On Orca 1.4.x the worker's `settings.get` can
-     * keep answering the value from before its own `settings.set` (the file already holds the new
-     * one), so the worker trusts what it wrote until the setting turns into a third value: a change
-     * someone made in Orca Settings.
-     */
-    let picked: string | null = null
-    /** What `settings.get` answered just before the worker's own write. */
-    let hostBefore = ''
-
-    async function configuredAvd(): Promise<string> {
-      return picked ?? (await readAvdSetting(orca))
+    /** A trace line for diagnosing picks; quiet unless `deps.debug`. */
+    const debug = (message: string): void => {
+      if (deps.debug) orca.log(message)
     }
 
     async function look(refresh = false): Promise<Seen> {
       const sdk = deps.sdkRoot()
-      const avd = await configuredAvd()
+      const avd = await readAvdSetting(orca)
       const listing = refresh || avdList === null ? deps.listAvds(sdk) : Promise.resolve(avdList)
       const [{ devices, error }, avds] = await Promise.all([deps.readDevices(sdk), listing])
       avdList = avds
@@ -223,29 +205,13 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
       if (!validAvdName(avd)) return status(`AVD 이름이 올바르지 않음: ${avd || '(비어 있음)'}`)
       const known = avdList ?? (await look()).avds
       if (known.length > 0 && !known.includes(avd)) return status(`${avd}: AVD 목록에 없음. [새로고침]으로 목록을 다시 읽으세요`)
-      const before = picked
-      hostBefore = await readAvdSetting(orca)
-      picked = avd
-      // Orca 1.4.x can write the setting and never answer the worker's `settings.set`; waiting for it
-      // would leave the panel's request (and every button) hanging. Wait briefly, then answer anyway.
-      const saving = orca.settings.set('avd', avd).then(
-        () => null,
-        (error: unknown) => error
-      )
-      const outcome = await within(saving, SET_WAIT_MS)
-      if (outcome === 'slow') {
-        orca.log(`avd 설정 저장이 ${SET_WAIT_MS / 1000}초 안에 답하지 않음: ${avd}로 쓰고 계속함`)
-        void saving.then((error) => {
-          if (error === null) return
-          orca.log(`avd 설정 저장 실패: ${String((error as Error).message ?? error)}`)
-          if (picked === avd) picked = before
-        })
-      } else if (outcome !== null) {
-        picked = before
-        return status(`선택을 저장하지 못함: ${String((outcome as Error).message ?? outcome)}`)
+      try {
+        await orca.settings.set('avd', avd)
+      } catch (error) {
+        return status(`선택을 저장하지 못함: ${String((error as Error).message ?? error)}`)
       }
       const next = await status()
-      orca.log(`select ${avd}: 저장 ${outcome === null ? 'ok' : outcome}, 설정(이전)=${hostBefore || '(비어 있음)'}, 선택=${next.selected}`)
+      debug(`select ${avd}: 저장 ok, 선택=${next.selected}`)
       // Every open panel shows the pick, not just the one that made it.
       orca.panels.post('emulator.changed', next)
       return next
@@ -254,7 +220,7 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
     orca.panels.handle('emulator.status', async (input) => {
       const refresh = input?.refresh === true
       const next = await status(undefined, refresh)
-      if (refresh) orca.log(`status: 선택=${next.selected}, 설정=${next.avd || '(비어 있음)'}, 기억한 선택=${picked ?? '없음'}`)
+      if (refresh) debug(`status: 선택=${next.selected}, 설정=${next.avd || '(비어 있음)'}`)
       return next
     })
     orca.panels.handle('emulator.select', (input) => select(input?.avd))
@@ -271,14 +237,11 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
     // A change in Orca Settings (or another panel's pick) reaches every open panel without polling.
     orca.settings.onDidChange(({ key }) => {
       if (key !== 'avd') return
-      void readAvdSetting(orca)
-        .then((now) => {
-          orca.log(`설정 변경 이벤트: 설정=${now || '(비어 있음)'}, 기억한 선택=${picked ?? '없음'}`)
-          // A third value is someone else's change (Orca Settings): read the setting from now on.
-          if (picked !== null && now !== picked && now !== hostBefore) picked = null
+      void status()
+        .then((next) => {
+          debug(`설정 변경 이벤트: 선택=${next.selected}, 설정=${next.avd || '(비어 있음)'}`)
+          orca.panels.post('emulator.changed', next)
         })
-        .then(() => status())
-        .then((next) => orca.panels.post('emulator.changed', next))
         .catch((error: unknown) => orca.log(`설정 변경 반영 실패: ${String(error)}`))
     })
   }
