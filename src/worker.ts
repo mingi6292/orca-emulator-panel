@@ -56,12 +56,23 @@ const LABEL = { start: '켜기', stop: '끄기' } as const
 
 /** The `avd` setting from Orca Settings; empty means the first AVD `emulator -list-avds` prints. */
 async function configuredAvd(orca: OrcaWorkerApi): Promise<string> {
+  let value: unknown
   try {
-    const value = await orca.settings.get('avd')
-    return typeof value === 'string' ? value.trim() : ''
-  } catch {
-    return ''
+    value = await orca.settings.get('avd')
+  } catch (error) {
+    orca.log(`avd 설정을 읽지 못함(get 'avd'): ${String((error as { code?: string }).code ?? '')} ${String((error as Error).message ?? error)}`)
   }
+  if (typeof value === 'string') return value.trim()
+  // Some hosts answer only the whole record: read it and take `avd` from there.
+  try {
+    const all = (await orca.settings.get()) as Record<string, unknown> & { settings?: Record<string, unknown> }
+    const picked = typeof all?.avd === 'string' ? all.avd : all?.settings?.avd
+    if (typeof picked === 'string') return picked.trim()
+    if (value !== undefined || (all && Object.keys(all).length > 0)) orca.log(`avd 설정이 문자열이 아님: get('avd')=${JSON.stringify(value) ?? 'undefined'} get()=${JSON.stringify(all)}`)
+  } catch (error) {
+    orca.log(`avd 설정을 읽지 못함(get): ${String((error as { code?: string }).code ?? '')} ${String((error as Error).message ?? error)}`)
+  }
+  return ''
 }
 
 /** What the panel shows for a finished script: the result line, a hint, and stderr when it failed. */
