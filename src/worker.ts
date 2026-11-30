@@ -33,8 +33,6 @@ export const STOP_TIMEOUT_MS = 2 * 60_000
 
 type Kind = 'start' | 'stop'
 
-/** How long after its own `settings.set` the worker takes an `avd` change event as that write. */
-const OWN_WRITE_MS = 2_000
 /** How long [기기 선택] waits for `settings.set` before it answers the panel anyway. */
 export const SET_WAIT_MS = 3_000
 
@@ -102,13 +100,14 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
     /** `emulator -list-avds`, read when the panel opens and on [새로고침] only. */
     let avdList: string[] | null = null
     /**
-     * The AVD this worker last saved with [기기 선택]. Its `settings.set` may still be in flight (Orca
-     * 1.4.x can leave it unanswered), so the worker trusts what it wrote until someone else (Orca
-     * Settings) changes the setting.
+     * The AVD this worker last saved with [기기 선택]. On Orca 1.4.x the worker's `settings.get` can
+     * keep answering the value from before its own `settings.set` (the file already holds the new
+     * one), so the worker trusts what it wrote until the setting turns into a third value: a change
+     * someone made in Orca Settings.
      */
     let picked: string | null = null
-    /** Until when an `onDidChange` of `avd` is this worker's own write, not a change in Settings. */
-    let ownWriteUntil = 0
+    /** What `settings.get` answered just before the worker's own write. */
+    let hostBefore = ''
 
     async function configuredAvd(): Promise<string> {
       return picked ?? (await readAvdSetting(orca))
@@ -225,8 +224,8 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
       const known = avdList ?? (await look()).avds
       if (known.length > 0 && !known.includes(avd)) return status(`${avd}: AVD 목록에 없음. [새로고침]으로 목록을 다시 읽으세요`)
       const before = picked
+      hostBefore = await readAvdSetting(orca)
       picked = avd
-      ownWriteUntil = deps.now() + OWN_WRITE_MS
       // Orca 1.4.x can write the setting and never answer the worker's `settings.set`; waiting for it
       // would leave the panel's request (and every button) hanging. Wait briefly, then answer anyway.
       const saving = orca.settings.set('avd', avd).then(
@@ -243,11 +242,12 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
         })
       } else if (outcome !== null) {
         picked = before
-        ownWriteUntil = 0
         return status(`선택을 저장하지 못함: ${String((outcome as Error).message ?? outcome)}`)
       }
-      ownWriteUntil = deps.now() + OWN_WRITE_MS
-      return status()
+      const next = await status()
+      // Every open panel shows the pick, not just the one that made it.
+      orca.panels.post('emulator.changed', next)
+      return next
     }
 
     orca.panels.handle('emulator.status', (input) => status(undefined, input?.refresh === true))
@@ -265,9 +265,12 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
     // A change in Orca Settings (or another panel's pick) reaches every open panel without polling.
     orca.settings.onDidChange(({ key }) => {
       if (key !== 'avd') return
-      // Someone else changed it (Orca Settings): read the setting again from now on.
-      if (deps.now() > ownWriteUntil) picked = null
-      void status()
+      void readAvdSetting(orca)
+        .then((now) => {
+          // A third value is someone else's change (Orca Settings): read the setting from now on.
+          if (picked !== null && now !== picked && now !== hostBefore) picked = null
+        })
+        .then(() => status())
         .then((next) => orca.panels.post('emulator.changed', next))
         .catch((error: unknown) => orca.log(`설정 변경 반영 실패: ${String(error)}`))
     })

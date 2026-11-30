@@ -460,6 +460,10 @@ test('a pick shows at once even when the host still answers the old setting', as
   const picked = await worker.request('emulator.select', { avd: B })
   assert.equal(picked.selected, B)
   assert.equal((await worker.request('emulator.status')).selected, B)
+  // The change event of its own write (with the host still answering A) does not undo the pick.
+  await settle()
+  assert.equal((await worker.request('emulator.status')).selected, B)
+  assert.equal((worker.posts.at(-1)?.payload as EmulatorStatus).selected, B, 'every panel hears the pick')
   const back = await worker.request('emulator.select', { avd: A })
   assert.equal(back.selected, A)
 })
