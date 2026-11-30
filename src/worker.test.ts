@@ -1,6 +1,7 @@
 // The parsers the worker relies on, and the worker's handlers run with fake processes:
 // nothing here starts PowerShell, adb or an emulator.
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import type { OrcaWorkerApi } from 'orca/worker'
 import {
   adbPath,
   describe,
@@ -25,7 +26,7 @@ import {
   type ScriptName
 } from './emulator'
 import type { EmulatorDevice, EmulatorStatus } from './protocol'
-import { createWorker, resultText, START_TIMEOUT_MS, type WorkerDeps } from './worker'
+import { createWorker, resultText, SET_WAIT_MS, START_TIMEOUT_MS, type WorkerDeps } from './worker'
 
 // --- parsers ---
 
@@ -461,4 +462,19 @@ test('a pick shows at once even when the host still answers the old setting', as
   assert.equal((await worker.request('emulator.status')).selected, B)
   const back = await worker.request('emulator.select', { avd: A })
   assert.equal(back.selected, A)
+})
+
+test('a pick answers the panel even when settings.set never answers', async () => {
+  const { deps } = fakes()
+  // Orca can write the setting and leave the worker's settings.set unanswered.
+  const hanging = (orca: OrcaWorkerApi): void =>
+    createWorker(deps)({ ...orca, settings: { ...orca.settings, get: (...args: []) => orca.settings.get(...args), set: () => new Promise<void>(() => undefined) } } as OrcaWorkerApi)
+  const worker = await mountWorker({ default: hanging }, { host: mockHost({ capabilities: ['settings:own'], settings: { avd: A } }) })
+  const began = Date.now()
+  const picked = await worker.request('emulator.select', { avd: B })
+  assert.equal(picked.selected, B)
+  const took = Date.now() - began
+  assert.ok(took >= SET_WAIT_MS - 100 && took < SET_WAIT_MS + 1_000, String(took))
+  assert.ok(worker.logs.some((l) => l.includes('답하지 않음')), worker.logs.join(' | '))
+  assert.equal((await worker.request('emulator.status')).selected, B)
 })

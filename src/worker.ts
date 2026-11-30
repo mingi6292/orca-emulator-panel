@@ -35,6 +35,17 @@ type Kind = 'start' | 'stop'
 
 /** How long after its own `settings.set` the worker takes an `avd` change event as that write. */
 const OWN_WRITE_MS = 2_000
+/** How long [기기 선택] waits for `settings.set` before it answers the panel anyway. */
+export const SET_WAIT_MS = 3_000
+
+/** `promise`'s value, or `'slow'` when it takes longer than `ms`; the timer never outlives it. */
+function within<T>(promise: Promise<T>, ms: number): Promise<T | 'slow'> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const slow = new Promise<'slow'>((resolve) => {
+    timer = setTimeout(() => resolve('slow'), ms)
+  })
+  return Promise.race([promise, slow]).finally(() => clearTimeout(timer))
+}
 
 export type WorkerDeps = {
   sdkRoot(): string | null
@@ -91,9 +102,9 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
     /** `emulator -list-avds`, read when the panel opens and on [새로고침] only. */
     let avdList: string[] | null = null
     /**
-     * The AVD this worker last saved with [기기 선택]. Orca's `settings.get` in a worker can keep
-     * answering the value from before the worker's own `settings.set` (seen on Orca 1.4.x), so the
-     * worker trusts what it wrote until someone else (Orca Settings) changes the setting.
+     * The AVD this worker last saved with [기기 선택]. Its `settings.set` may still be in flight (Orca
+     * 1.4.x can leave it unanswered), so the worker trusts what it wrote until someone else (Orca
+     * Settings) changes the setting.
      */
     let picked: string | null = null
     /** Until when an `onDidChange` of `avd` is this worker's own write, not a change in Settings. */
@@ -213,14 +224,28 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
       if (!validAvdName(avd)) return status(`AVD 이름이 올바르지 않음: ${avd || '(비어 있음)'}`)
       const known = avdList ?? (await look()).avds
       if (known.length > 0 && !known.includes(avd)) return status(`${avd}: AVD 목록에 없음. [새로고침]으로 목록을 다시 읽으세요`)
-      ownWriteUntil = deps.now() + OWN_WRITE_MS
-      try {
-        await orca.settings.set('avd', avd)
-      } catch (error) {
-        ownWriteUntil = 0
-        return status(`선택을 저장하지 못함: ${String((error as Error).message ?? error)}`)
-      }
+      const before = picked
       picked = avd
+      ownWriteUntil = deps.now() + OWN_WRITE_MS
+      // Orca 1.4.x can write the setting and never answer the worker's `settings.set`; waiting for it
+      // would leave the panel's request (and every button) hanging. Wait briefly, then answer anyway.
+      const saving = orca.settings.set('avd', avd).then(
+        () => null,
+        (error: unknown) => error
+      )
+      const outcome = await within(saving, SET_WAIT_MS)
+      if (outcome === 'slow') {
+        orca.log(`avd 설정 저장이 ${SET_WAIT_MS / 1000}초 안에 답하지 않음: ${avd}로 쓰고 계속함`)
+        void saving.then((error) => {
+          if (error === null) return
+          orca.log(`avd 설정 저장 실패: ${String((error as Error).message ?? error)}`)
+          if (picked === avd) picked = before
+        })
+      } else if (outcome !== null) {
+        picked = before
+        ownWriteUntil = 0
+        return status(`선택을 저장하지 못함: ${String((outcome as Error).message ?? outcome)}`)
+      }
       ownWriteUntil = deps.now() + OWN_WRITE_MS
       return status()
     }
