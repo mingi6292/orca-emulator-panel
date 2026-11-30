@@ -33,6 +33,9 @@ export const STOP_TIMEOUT_MS = 2 * 60_000
 
 type Kind = 'start' | 'stop'
 
+/** How long after its own `settings.set` the worker takes an `avd` change event as that write. */
+const OWN_WRITE_MS = 2_000
+
 export type WorkerDeps = {
   sdkRoot(): string | null
   readDevices(sdk: string | null): Promise<{ devices: EmulatorDevice[]; error?: string }>
@@ -55,24 +58,14 @@ export const realDeps: WorkerDeps = {
 const LABEL = { start: '켜기', stop: '끄기' } as const
 
 /** The `avd` setting from Orca Settings; empty means the first AVD `emulator -list-avds` prints. */
-async function configuredAvd(orca: OrcaWorkerApi): Promise<string> {
-  let value: unknown
+async function readAvdSetting(orca: OrcaWorkerApi): Promise<string> {
   try {
-    value = await orca.settings.get('avd')
+    const value = await orca.settings.get('avd')
+    return typeof value === 'string' ? value.trim() : ''
   } catch (error) {
-    orca.log(`avd 설정을 읽지 못함(get 'avd'): ${String((error as { code?: string }).code ?? '')} ${String((error as Error).message ?? error)}`)
+    orca.log(`avd 설정을 읽지 못함: ${String((error as Error).message ?? error)}`)
+    return ''
   }
-  if (typeof value === 'string') return value.trim()
-  // Some hosts answer only the whole record: read it and take `avd` from there.
-  try {
-    const all = (await orca.settings.get()) as Record<string, unknown> & { settings?: Record<string, unknown> }
-    const picked = typeof all?.avd === 'string' ? all.avd : all?.settings?.avd
-    if (typeof picked === 'string') return picked.trim()
-    if (value !== undefined || (all && Object.keys(all).length > 0)) orca.log(`avd 설정이 문자열이 아님: get('avd')=${JSON.stringify(value) ?? 'undefined'} get()=${JSON.stringify(all)}`)
-  } catch (error) {
-    orca.log(`avd 설정을 읽지 못함(get): ${String((error as { code?: string }).code ?? '')} ${String((error as Error).message ?? error)}`)
-  }
-  return ''
 }
 
 /** What the panel shows for a finished script: the result line, a hint, and stderr when it failed. */
@@ -97,10 +90,22 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
     let seq = 0
     /** `emulator -list-avds`, read when the panel opens and on [새로고침] only. */
     let avdList: string[] | null = null
+    /**
+     * The AVD this worker last saved with [기기 선택]. Orca's `settings.get` in a worker can keep
+     * answering the value from before the worker's own `settings.set` (seen on Orca 1.4.x), so the
+     * worker trusts what it wrote until someone else (Orca Settings) changes the setting.
+     */
+    let picked: string | null = null
+    /** Until when an `onDidChange` of `avd` is this worker's own write, not a change in Settings. */
+    let ownWriteUntil = 0
+
+    async function configuredAvd(): Promise<string> {
+      return picked ?? (await readAvdSetting(orca))
+    }
 
     async function look(refresh = false): Promise<Seen> {
       const sdk = deps.sdkRoot()
-      const avd = await configuredAvd(orca)
+      const avd = await configuredAvd()
       const listing = refresh || avdList === null ? deps.listAvds(sdk) : Promise.resolve(avdList)
       const [{ devices, error }, avds] = await Promise.all([deps.readDevices(sdk), listing])
       avdList = avds
@@ -208,11 +213,15 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
       if (!validAvdName(avd)) return status(`AVD 이름이 올바르지 않음: ${avd || '(비어 있음)'}`)
       const known = avdList ?? (await look()).avds
       if (known.length > 0 && !known.includes(avd)) return status(`${avd}: AVD 목록에 없음. [새로고침]으로 목록을 다시 읽으세요`)
+      ownWriteUntil = deps.now() + OWN_WRITE_MS
       try {
         await orca.settings.set('avd', avd)
       } catch (error) {
+        ownWriteUntil = 0
         return status(`선택을 저장하지 못함: ${String((error as Error).message ?? error)}`)
       }
+      picked = avd
+      ownWriteUntil = deps.now() + OWN_WRITE_MS
       return status()
     }
 
@@ -231,6 +240,8 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
     // A change in Orca Settings (or another panel's pick) reaches every open panel without polling.
     orca.settings.onDidChange(({ key }) => {
       if (key !== 'avd') return
+      // Someone else changed it (Orca Settings): read the setting again from now on.
+      if (deps.now() > ownWriteUntil) picked = null
       void status()
         .then((next) => orca.panels.post('emulator.changed', next))
         .catch((error: unknown) => orca.log(`설정 변경 반영 실패: ${String(error)}`))

@@ -450,3 +450,15 @@ test('every status is stamped later than the one before', async () => {
   const b = await worker.request('emulator.status')
   assert.ok(b.at > a.at && b.seq > a.seq)
 })
+
+test('a pick shows at once even when the host still answers the old setting', async () => {
+  const { deps } = fakes()
+  const worker = await start(deps, { avd: A })
+  // Orca can keep answering the value from before the worker's own write.
+  await worker.host.respond('settings.get', { settings: { avd: A } })
+  const picked = await worker.request('emulator.select', { avd: B })
+  assert.equal(picked.selected, B)
+  assert.equal((await worker.request('emulator.status')).selected, B)
+  const back = await worker.request('emulator.select', { avd: A })
+  assert.equal(back.selected, A)
+})

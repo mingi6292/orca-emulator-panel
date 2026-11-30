@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "emulator-panel",
   "name": "에뮬레이터",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "사이드바에서 Android 에뮬레이터를 켜고 끄는 패널 (Windows 전용). Android SDK와 AVD가 필요하다.",
   "repository": "https://github.com/mingi6292/orca-emulator-panel",
   "engines": {
