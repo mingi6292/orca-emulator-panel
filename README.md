@@ -24,7 +24,7 @@
 
 ```sh
 orca plugin install mingi6292/orca-emulator-panel --json
-# 특정 버전:  orca plugin install mingi6292/orca-emulator-panel@v0.4.4 --json
+# 특정 버전:  orca plugin install mingi6292/orca-emulator-panel@v0.4.5 --json
 # Git URL:    orca plugin install https://github.com/mingi6292/orca-emulator-panel --json
 ```
 

@@ -245,12 +245,18 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
         return status(`선택을 저장하지 못함: ${String((outcome as Error).message ?? outcome)}`)
       }
       const next = await status()
+      orca.log(`select ${avd}: 저장 ${outcome === null ? 'ok' : outcome}, 설정(이전)=${hostBefore || '(비어 있음)'}, 선택=${next.selected}`)
       // Every open panel shows the pick, not just the one that made it.
       orca.panels.post('emulator.changed', next)
       return next
     }
 
-    orca.panels.handle('emulator.status', (input) => status(undefined, input?.refresh === true))
+    orca.panels.handle('emulator.status', async (input) => {
+      const refresh = input?.refresh === true
+      const next = await status(undefined, refresh)
+      if (refresh) orca.log(`status: 선택=${next.selected}, 설정=${next.avd || '(비어 있음)'}, 기억한 선택=${picked ?? '없음'}`)
+      return next
+    })
     orca.panels.handle('emulator.select', (input) => select(input?.avd))
 
     async function answer(kind: Kind, avd: string | undefined): Promise<EmulatorStatus> {
@@ -267,6 +273,7 @@ export function createWorker(deps: WorkerDeps = realDeps): (orca: OrcaWorkerApi)
       if (key !== 'avd') return
       void readAvdSetting(orca)
         .then((now) => {
+          orca.log(`설정 변경 이벤트: 설정=${now || '(비어 있음)'}, 기억한 선택=${picked ?? '없음'}`)
           // A third value is someone else's change (Orca Settings): read the setting from now on.
           if (picked !== null && now !== picked && now !== hostBefore) picked = null
         })
