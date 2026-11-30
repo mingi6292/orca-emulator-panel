@@ -6,6 +6,7 @@ import {
   describe,
   emulatorPid,
   FAILED_CODES,
+  jobAvd,
   parseAvdList,
   parseAvdName,
   parseDevices,
@@ -53,6 +54,8 @@ test('the state is the target AVD’s; other emulators do not count', () => {
   assert.equal(stateFor([d('emulator-5556', 'device', 'Tablet')], 'Pixel_8'), 'off')
   // A name adb cannot tell yet, not ready: maybe ours, so treat as booting.
   assert.equal(stateFor([d('emulator-5554', 'offline', null)], 'Pixel_8'), 'booting')
+  // …unless another AVD is being started: then it is most likely that one.
+  assert.equal(stateFor([d('emulator-5554', 'offline', null)], 'Pixel_8', true), 'off')
   assert.equal(stateFor([], 'Pixel_8'), 'off')
   // No target known: any emulator counts.
   assert.equal(stateFor([d('emulator-5556', 'device', 'Tablet')], ''), 'on')
@@ -129,10 +132,17 @@ test('a timeout cleanup spares the emulator, its qemu and the adb server', () =>
   assert.deepEqual(parseProcesses('not json'), [])
 })
 
-test('reads the lock file the scripts hold', () => {
-  assert.deepEqual(parseJob('{"kind":"start","pid":42}'), { kind: 'start', pid: 42 })
+test('reads the per-AVD lock files the scripts hold', () => {
+  assert.deepEqual(parseJob('{"kind":"start","pid":42,"avd":"Pixel_8_A"}'), { kind: 'start', pid: 42, avd: 'Pixel_8_A' })
+  // The AVD comes from the file name when the file does not say; a v0.3.0 lock holds every AVD.
+  assert.deepEqual(parseJob('﻿{"kind":"stop","pid":7}', 'Pixel_8_B'), { kind: 'stop', pid: 7, avd: 'Pixel_8_B' })
+  assert.deepEqual(parseJob('{"kind":"start","pid":42}'), { kind: 'start', pid: 42, avd: null })
   assert.equal(parseJob('{"kind":"other","pid":42}'), null)
   assert.equal(parseJob('{'), null)
+  assert.equal(jobAvd('job-Pixel_8_A.json'), 'Pixel_8_A')
+  assert.equal(jobAvd('job.json'), null)
+  assert.equal(jobAvd('notes.txt'), undefined)
+  assert.equal(jobAvd('job-a b.json'), undefined)
 })
 
 test('ships the scripts inside the plugin', () => {
@@ -154,19 +164,23 @@ test('puts stderr into the result when a script fails', () => {
   assert.ok(timeout.line.includes('시간 초과'), timeout.line)
 })
 
+
 // --- worker handlers with fake processes ---
 
 type Run = { name: ScriptName; args: readonly string[]; timeoutMs: number; finish: (r: RunResult) => void; fail: (e: unknown) => void }
 
+const A = 'Pixel_8_A'
+const B = 'Pixel_8_B'
+
 function fakes(devices: EmulatorDevice[] = []) {
   let clock = 1_000
   const runs: Run[] = []
-  const state = { devices, job: null as Job | null }
+  const state = { devices, jobs: [] as Job[], avds: [A, B], listed: 0 }
   const deps: WorkerDeps = {
     sdkRoot: () => 'D:\\sdk',
     readDevices: async () => ({ devices: state.devices.map((d) => ({ ...d })) }),
-    listAvds: async () => ['Pixel_8', 'Tablet'],
-    readJob: () => state.job,
+    listAvds: async () => (state.listed++, [...state.avds]),
+    readJobs: () => [...state.jobs],
     runScript: (name, args, timeoutMs) =>
       new Promise<RunResult>((finish, fail) => {
         runs.push({ name, args, timeoutMs, finish, fail })
@@ -185,104 +199,231 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0))
 }
 
-const on = (avd = 'Pixel_8'): EmulatorDevice => ({ serial: 'emulator-5554', state: 'device', avd })
-const offline = (avd: string | null = 'Pixel_8'): EmulatorDevice => ({ serial: 'emulator-5554', state: 'offline', avd })
+const on = (avd = A, serial = 'emulator-5554'): EmulatorDevice => ({ serial, state: 'device', avd })
+const offline = (avd: string | null = A, serial = 'emulator-5554'): EmulatorDevice => ({ serial, state: 'offline', avd })
+const avdOf = (s: EmulatorStatus, name: string) => s.avds.find((a) => a.name === name)
 
-test('start runs the script once, turns down a second press, then posts the result', async () => {
-  const { deps, runs, state } = fakes()
+test('lists every AVD with its own state, and picks the first when the setting is empty', async () => {
+  const { deps } = fakes([on(B, 'emulator-5556')])
   const worker = await start(deps)
-  const first = await worker.request('emulator.start')
+  const seen = await worker.request('emulator.status')
+  assert.deepEqual(
+    seen.avds.map((a) => [a.name, a.state, a.busy, a.listed]),
+    [
+      [A, 'off', null, true],
+      [B, 'on', null, true]
+    ]
+  )
+  assert.deepEqual([seen.selected, seen.avd, seen.state], [A, '', 'off'])
+})
+
+test('a setting that is not in the AVD list is still shown, marked unlisted', async () => {
+  const { deps } = fakes()
+  const worker = await start(deps, { avd: 'Old_Phone' })
+  const seen = await worker.request('emulator.status')
+  assert.equal(seen.selected, 'Old_Phone')
+  assert.deepEqual(avdOf(seen, 'Old_Phone')?.listed, false)
+  const answer = await worker.request('emulator.start')
+  assert.ok(answer.notice?.includes('AVD 목록에 없음'), answer.notice)
+})
+
+test('the AVD list is read when the panel opens and on [새로고침] only', async () => {
+  const { deps, state } = fakes()
+  const worker = await start(deps)
+  await worker.request('emulator.status', { refresh: true })
+  assert.equal(state.listed, 1)
+  await worker.request('emulator.status')
+  await worker.request('emulator.start', { avd: A })
+  assert.equal(state.listed, 1, 'status and buttons reuse the list')
+  state.avds = [A, B, 'Tablet']
+  const again = await worker.request('emulator.status', { refresh: true })
+  assert.equal(state.listed, 2)
+  assert.ok(avdOf(again, 'Tablet'))
+})
+
+test('select saves the AVD in the setting, and the status follows it', async () => {
+  const { deps } = fakes()
+  const worker = await start(deps)
+  const picked = await worker.request('emulator.select', { avd: B })
+  assert.deepEqual([picked.selected, picked.avd], [B, B])
+  assert.equal(worker.host.data().settings.avd, B)
+  const later = await worker.request('emulator.status')
+  assert.equal(later.selected, B)
+  // A name that is not an AVD, or looks like a parameter, is not saved.
+  const unknown = await worker.request('emulator.select', { avd: 'Nope' })
+  assert.ok(unknown.notice?.includes('AVD 목록에 없음'), unknown.notice)
+  const bad = await worker.request('emulator.select', { avd: '-Sdk' })
+  assert.ok(bad.notice?.includes('올바르지 않음'), bad.notice)
+  assert.equal(worker.host.data().settings.avd, B)
+})
+
+test('a setting changed in Orca Settings shows on the next status', async () => {
+  const { deps } = fakes()
+  const worker = await start(deps, { avd: A })
+  assert.equal((await worker.request('emulator.status')).selected, A)
+  await worker.host.respond('settings.get', { settings: { avd: B } })
+  assert.equal((await worker.request('emulator.status')).selected, B)
+})
+
+test('start runs the selected AVD’s script once, turns down a second press, then posts the result', async () => {
+  const { deps, runs, state } = fakes()
+  const worker = await start(deps, { avd: A })
+  const first = await worker.request('emulator.start', { avd: A })
   assert.equal(runs.length, 1)
   assert.equal(runs[0].name, 'start-emulator.ps1')
-  assert.deepEqual(runs[0].args, ['-Sdk', 'D:\\sdk'])
+  assert.deepEqual(runs[0].args, ['-Avd', A, '-Sdk', 'D:\\sdk'])
   assert.equal(runs[0].timeoutMs, START_TIMEOUT_MS)
-  assert.deepEqual([first.busy, first.state, first.target], ['start', 'booting', 'Pixel_8'])
+  assert.deepEqual([first.busy, first.state, first.selected], ['start', 'booting', A])
+  assert.deepEqual([avdOf(first, B)?.state, avdOf(first, B)?.busy], ['off', null], 'the other AVD is untouched')
 
-  const second = await worker.request('emulator.start')
+  const second = await worker.request('emulator.start', { avd: A })
   assert.equal(runs.length, 1, 'no second script')
   assert.ok(second.notice?.includes('진행 중'), second.notice)
-  const stop = await worker.request('emulator.stop')
+  const stop = await worker.request('emulator.stop', { avd: A })
   assert.equal(runs.length, 1, 'stop is turned down while starting too')
   assert.ok(stop.notice)
 
-  state.devices = [on()]
-  runs[0].finish({ exitCode: 0, stdout: 'EMULATOR_PID: 77\r\nBOOTED: Pixel_8 (emulator-5554)\r\n', stderr: '' })
+  state.devices = [on(A)]
+  runs[0].finish({ exitCode: 0, stdout: 'EMULATOR_PID: 77\r\nBOOTED: Pixel_8_A (emulator-5554)\r\n', stderr: '' })
   await settle()
   const done = worker.posts.at(-1)?.payload as EmulatorStatus
   assert.equal(worker.posts.at(-1)?.event, 'emulator.changed')
-  assert.deepEqual([done.busy, done.state, done.last?.ok, done.last?.line], [null, 'on', true, 'BOOTED: Pixel_8 (emulator-5554)'])
+  assert.deepEqual([done.busy, done.state, done.last?.ok, done.last?.line], [null, 'on', true, 'BOOTED: Pixel_8_A (emulator-5554)'])
   assert.ok(done.at > first.at, 'the result is newer than the answer')
+})
+
+test('two AVDs start at once, each with its own job, and stop one by one', async () => {
+  const { deps, runs, state } = fakes()
+  const worker = await start(deps)
+  // Pressed together: one script per AVD, none twice.
+  const [a, b, a2] = await Promise.all([
+    worker.request('emulator.start', { avd: A }),
+    worker.request('emulator.start', { avd: B }),
+    worker.request('emulator.start', { avd: A })
+  ])
+  assert.deepEqual(
+    runs.map((r) => r.args[1]),
+    [A, B]
+  )
+  assert.equal(a.busy ?? a2.busy, 'start')
+  assert.ok((a.notice ?? a2.notice)?.includes('진행 중'))
+  assert.equal(avdOf(b, B)?.busy, 'start')
+
+  // A boots while B is still starting; an emulator adb cannot name yet does not block A’s state.
+  state.devices = [on(A), offline(null, 'emulator-5556')]
+  runs[0].finish({ exitCode: 0, stdout: 'BOOTED: Pixel_8_A (emulator-5554)', stderr: '' })
+  await settle()
+  const mid = worker.posts.at(-1)?.payload as EmulatorStatus
+  assert.deepEqual([avdOf(mid, A)?.state, avdOf(mid, A)?.busy, avdOf(mid, B)?.state, avdOf(mid, B)?.busy], ['on', null, 'booting', 'start'])
+
+  state.devices = [on(A), on(B, 'emulator-5556')]
+  runs[1].finish({ exitCode: 0, stdout: 'BOOTED: Pixel_8_B (emulator-5556)', stderr: '' })
+  await settle()
+  const both = worker.posts.at(-1)?.payload as EmulatorStatus
+  assert.deepEqual(
+    both.avds.map((x) => x.state),
+    ['on', 'on']
+  )
+
+  // Stopping A leaves B on and passes only A to the script.
+  const stopping = await worker.request('emulator.stop', { avd: A })
+  assert.deepEqual([runs[2].name, runs[2].args], ['stop-emulator.ps1', ['-Avd', A, '-Sdk', 'D:\\sdk']])
+  assert.deepEqual([avdOf(stopping, A)?.busy, avdOf(stopping, B)?.busy], ['stop', null])
+  // B can stop while A is still stopping.
+  await worker.request('emulator.stop', { avd: B })
+  assert.equal(runs.length, 4)
+  assert.equal(runs[3].args[1], B)
+  state.devices = [on(B, 'emulator-5556')]
+  runs[2].finish({ exitCode: 0, stdout: 'STOPPED: Pixel_8_A (emulator-5554)', stderr: '' })
+  await settle()
+  const oneLeft = worker.posts.at(-1)?.payload as EmulatorStatus
+  assert.deepEqual([avdOf(oneLeft, A)?.state, avdOf(oneLeft, B)?.state, avdOf(oneLeft, B)?.busy], ['off', 'on', 'stop'])
+  state.devices = []
+  runs[3].finish({ exitCode: 0, stdout: 'STOPPED: Pixel_8_B (emulator-5556)', stderr: '' })
+  await settle()
+  const none = worker.posts.at(-1)?.payload as EmulatorStatus
+  assert.deepEqual(
+    none.avds.map((x) => [x.state, x.busy]),
+    [
+      ['off', null],
+      ['off', null]
+    ]
+  )
 })
 
 test('start is turned down while the AVD is booting or on, but not for another AVD', async () => {
   for (const devices of [[offline()], [on()], [offline(null)]]) {
     const { deps, runs } = fakes(devices)
     const worker = await start(deps)
-    const answer = await worker.request('emulator.start')
+    const answer = await worker.request('emulator.start', { avd: A })
     assert.equal(runs.length, 0, JSON.stringify(devices))
-    assert.ok(answer.notice?.startsWith('이미'), answer.notice)
+    assert.ok(answer.notice?.includes('이미'), answer.notice)
     assert.equal(answer.busy, null)
   }
-  const { deps, runs } = fakes([on('Tablet')])
-  const worker = await start(deps, { avd: 'Pixel_8' })
-  const answer = await worker.request('emulator.start')
+  const { deps, runs } = fakes([on(B)])
+  const worker = await start(deps)
+  const answer = await worker.request('emulator.start', { avd: A })
   assert.equal(runs.length, 1)
-  assert.deepEqual(runs[0].args, ['-Avd', 'Pixel_8', '-Sdk', 'D:\\sdk'])
+  assert.deepEqual(runs[0].args, ['-Avd', A, '-Sdk', 'D:\\sdk'])
   assert.equal(answer.state, 'booting')
 })
 
-test('stop passes the AVD, and is turned down when the target is off', async () => {
-  const off = fakes([on('Tablet')])
-  const idle = await start(off.deps, { avd: 'Pixel_8' })
-  const answer = await idle.request('emulator.stop')
-  assert.equal(off.runs.length, 0)
-  assert.equal(answer.state, 'off')
-  assert.ok(answer.notice)
-
-  const { deps, runs, state } = fakes([on('Pixel_8'), { serial: 'emulator-5556', state: 'device', avd: 'Tablet' }])
-  const worker = await start(deps, { avd: 'Pixel_8' })
-  const busy = await worker.request('emulator.stop')
-  assert.equal(busy.busy, 'stop')
-  assert.deepEqual([runs[0].name, runs[0].args], ['stop-emulator.ps1', ['-Avd', 'Pixel_8', '-Sdk', 'D:\\sdk']])
-  state.devices = [{ serial: 'emulator-5556', state: 'device', avd: 'Tablet' }]
-  runs[0].finish({ exitCode: 0, stdout: 'STOPPED: Pixel_8 (emulator-5554)', stderr: '' })
-  await settle()
-  const done = worker.posts.at(-1)?.payload as EmulatorStatus
-  assert.deepEqual([done.state, done.busy, done.last?.ok], ['off', null, true])
-  assert.equal(done.devices.length, 1, 'the other emulator is still listed')
+test('without an AVD in the request, the buttons act on the selected one', async () => {
+  const { deps, runs } = fakes([on(B)])
+  const worker = await start(deps, { avd: B })
+  await worker.request('emulator.stop')
+  assert.deepEqual(runs[0].args, ['-Avd', B, '-Sdk', 'D:\\sdk'])
 })
 
-test('a script left running by an earlier worker blocks the buttons', async () => {
+test('stop is turned down when the AVD is off', async () => {
+  const { deps, runs } = fakes([on(B)])
+  const worker = await start(deps)
+  const answer = await worker.request('emulator.stop', { avd: A })
+  assert.equal(runs.length, 0)
+  assert.equal(answer.state, 'off')
+  assert.ok(answer.notice)
+})
+
+test('a lock left by an earlier worker blocks only its AVD; a v0.3.0 lock blocks all', async () => {
   const { deps, runs, state } = fakes()
-  state.job = { kind: 'start', pid: 4242 }
+  state.jobs = [{ kind: 'start', pid: 4242, avd: A }]
   const worker = await start(deps)
   const seen = await worker.request('emulator.status')
-  assert.deepEqual([seen.busy, seen.state], ['start', 'booting'])
-  const answer = await worker.request('emulator.start')
+  assert.deepEqual([avdOf(seen, A)?.busy, avdOf(seen, A)?.state, avdOf(seen, B)?.busy, avdOf(seen, B)?.state], ['start', 'booting', null, 'off'])
+  const answer = await worker.request('emulator.start', { avd: A })
   assert.equal(runs.length, 0)
   assert.ok(answer.notice?.includes('작업이 진행 중'), answer.notice)
+  await worker.request('emulator.start', { avd: B })
+  assert.equal(runs.length, 1, 'the other AVD still starts')
+
+  const legacy = fakes()
+  legacy.state.jobs = [{ kind: 'stop', pid: 4243, avd: null }]
+  const old = await start(legacy.deps)
+  const blocked = await old.request('emulator.start', { avd: B })
+  assert.equal(legacy.runs.length, 0)
+  assert.ok(blocked.notice?.includes('작업이 진행 중'), blocked.notice)
 })
 
 test('a quick failure shows the code, the hint and stderr', async () => {
   const { deps, runs } = fakes()
   const worker = await start(deps)
-  await worker.request('emulator.start')
-  runs[0].finish({ exitCode: 1, stdout: 'EMULATOR_PID: 5\r\nEMULATOR_EXITED: Pixel_8 (exit 1)\r\n', stderr: 'ERROR | x86_64 emulation currently requires hardware acceleration!' })
+  await worker.request('emulator.start', { avd: A })
+  runs[0].finish({ exitCode: 1, stdout: 'EMULATOR_PID: 5\r\nEMULATOR_EXITED: Pixel_8_A (exit 1)\r\n', stderr: 'ERROR | x86_64 emulation currently requires hardware acceleration!' })
   await settle()
   const done = worker.posts.at(-1)?.payload as EmulatorStatus
   assert.equal(done.last?.ok, false)
-  assert.ok(done.last?.line.startsWith('EMULATOR_EXITED: Pixel_8 (exit 1) — '), done.last?.line)
+  assert.ok(done.last?.line.startsWith('EMULATOR_EXITED: Pixel_8_A (exit 1) — '), done.last?.line)
   assert.ok(done.last?.line.includes('stderr: ERROR | x86_64 emulation'), done.last?.line)
   assert.equal(done.busy, null)
   // The button works again after a failure.
-  await worker.request('emulator.start')
+  await worker.request('emulator.start', { avd: A })
   assert.equal(runs.length, 2)
 })
 
 test('a script that throws still ends the job, without an unhandled rejection', async () => {
   const { deps, runs } = fakes()
   const worker = await start(deps)
-  await worker.request('emulator.start')
+  await worker.request('emulator.start', { avd: A })
   runs[0].fail(new Error('spawn EPERM'))
   await settle()
   const done = worker.posts.at(-1)?.payload as EmulatorStatus
@@ -290,14 +431,16 @@ test('a script that throws still ends the job, without an unhandled rejection', 
   assert.ok(done.last?.line.includes('spawn EPERM'), done.last?.line)
 })
 
-test('an AVD setting that looks like a parameter is refused before any script runs', async () => {
-  const { deps, runs } = fakes()
-  const worker = await start(deps, { avd: '-Sdk' })
-  const answer = await worker.request('emulator.start')
-  assert.equal(runs.length, 0)
-  assert.equal(answer.last?.ok, false)
-  assert.ok(answer.last?.line.includes('AVD 이름이 올바르지 않음'), answer.last?.line)
-  assert.equal(answer.busy, null)
+test('an AVD name that looks like a parameter is refused before any script runs', async () => {
+  for (const settings of [{ avd: '-Sdk' }, {}] as Record<string, string>[]) {
+    const { deps, runs } = fakes()
+    const worker = await start(deps, settings)
+    const answer = await worker.request('emulator.start', settings.avd ? undefined : { avd: '-Sdk' })
+    assert.equal(runs.length, 0)
+    assert.equal(answer.last?.ok, false)
+    assert.ok(answer.last?.line.includes('AVD 이름이 올바르지 않음'), answer.last?.line)
+    assert.equal(answer.busy, null)
+  }
 })
 
 test('every status is stamped later than the one before', async () => {

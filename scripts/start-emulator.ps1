@@ -18,8 +18,9 @@ $adb = Join-Path $sdk 'platform-tools\adb.exe'
 $emulator = Join-Path $sdk 'emulator\emulator.exe'
 if (-not (Test-Path -LiteralPath $emulator)) { Finish "NO_SDK: $emulator" 1 }
 
-Enter-Job 'start'
 $Avd = Resolve-Avd $emulator $Avd
+# 이 AVD의 잠금만 잡는다. 다른 AVD의 켜기·끄기와는 동시에 돌 수 있다.
+Enter-Job 'start' $Avd
 
 # 같은 AVD가 이미 켜져 있거나 부팅 중이면 다시 띄우지 않는다. 다른 AVD의 에뮬레이터는 상관없다.
 $mine = @(Get-Emulators $adb | Where-Object { $_.Avd -eq $Avd })

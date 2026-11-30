@@ -1,7 +1,8 @@
 # 에뮬레이터 패널 (Orca 플러그인)
 
 [Orca](https://www.onorca.dev) 오른쪽 사이드바에 휴대폰 아이콘 패널을 하나 추가합니다. 패널의 **[켜기]** / **[끄기]**
-버튼으로 Android 에뮬레이터를 켜고 끌 수 있고, 지금 상태(꺼짐 · 부팅 중 · 켜짐)와 마지막 결과를 보여 줍니다.
+버튼으로 Android 에뮬레이터를 켜고 끌 수 있습니다. 패널에 AVD(가상 기기) 목록이 나오고, 각 기기 옆에 상태(꺼짐 · 부팅 중 · 켜짐)가
+표시됩니다. 목록에서 기기를 골라 그 기기만 켜고 끌 수 있고, 여러 기기를 동시에 켜 둘 수 있습니다.
 
 > **Windows 전용입니다.** 버튼은 플러그인에 들어 있는 PowerShell 스크립트(`scripts/`)를 실행합니다.
 > macOS·Linux에서는 동작하지 않습니다.
@@ -23,9 +24,11 @@
 
 ```sh
 orca plugin install mingi6292/orca-emulator-panel --json
-# 특정 버전:  orca plugin install mingi6292/orca-emulator-panel@v0.3.0 --json
+# 특정 버전:  orca plugin install mingi6292/orca-emulator-panel@v0.4.0 --json
 # Git URL:    orca plugin install https://github.com/mingi6292/orca-emulator-panel --json
 ```
+
+GitHub Release에 설치 파일은 없고, 위 명령이 저장소에서 직접 설치합니다.
 
 ### 권한 승인
 
@@ -35,7 +38,7 @@ orca plugin install mingi6292/orca-emulator-panel --json
 | 항목 | 내용 |
 | --- | --- |
 | 실행 수준 | `trusted-worker` — 별도 Node.js 프로세스에서 플러그인 코드를 실행 |
-| 기능(capability) | `settings:own` — 이 플러그인 자신의 설정(AVD 이름)만 읽고 씀 |
+| 기능(capability) | `settings:own` — 이 플러그인 자신의 설정(고른 AVD 이름)만 읽고 씀 |
 | 기여 | 사이드바 패널 1개 (`에뮬레이터`) |
 
 목록이 위와 같은지 확인한 뒤, 출력에 나온 명령을 그대로 다시 실행해 승인합니다.
@@ -46,36 +49,44 @@ orca plugin install mingi6292/orca-emulator-panel --approve <출력에 나온 �
 
 설치 뒤 오른쪽 사이드바의 휴대폰 아이콘을 누르면 패널이 열립니다.
 
-## AVD 설정
+## 기기(AVD) 고르기
 
-기본값은 비어 있고, 이때는 `emulator -list-avds`가 보여 주는 **첫 번째 AVD**를 켭니다. AVD가 하나도 없으면
-`NO_AVD` 오류를 패널에 표시합니다.
+패널의 **기기 (AVD)** 목록은 `emulator -list-avds`가 보여 주는 AVD들이고, 각 기기 옆에 상태 배지가 붙습니다.
+목록에서 기기를 누르면 그 기기가 선택되고(목록에 현재 항목으로 표시), **[켜기]·[끄기]는 고른 기기에만** 동작합니다.
 
-다른 AVD를 쓰려면 **Orca Settings → Plugins → 에뮬레이터 → AVD 이름**에 AVD 이름(예: `Pixel_8`)을 적습니다.
-없는 이름이면 `AVD_NOT_FOUND`와 함께 있는 AVD 목록을 보여 줍니다. 패널의 `AVD:` 줄에서 지금 쓰는 값을 볼 수 있습니다.
-AVD 이름에는 영문, 숫자, `.`, `_`, `-`만 쓸 수 있고 `-`로 시작할 수 없습니다(그렇지 않으면 스크립트를 실행하지 않고 오류를 보여 줍니다).
+- 고른 기기는 플러그인 설정 **Orca Settings → Plugins → 에뮬레이터 → AVD 이름**에 저장되므로 Orca를 다시 켜도 유지됩니다.
+  Settings에서 이름을 직접 바꿔도 패널에 반영됩니다.
+- 설정이 비어 있으면 목록의 **첫 번째 AVD**가 선택됩니다. AVD가 하나도 없으면 안내 문구를 보여 주고 버튼이 비활성화됩니다.
+- 설정한 이름이 목록에 없으면 그 이름이 "emulator -list-avds에 없음"으로 함께 표시되고, [켜기]는 거절됩니다
+  (스크립트도 `AVD_NOT_FOUND`와 있는 AVD 목록을 냅니다).
+- AVD 목록은 **패널을 열 때와 [새로고침]을 누를 때만** 다시 읽습니다. Android Studio에서 AVD를 새로 만들었다면 [새로고침]을 누르세요.
+- AVD 이름에는 영문, 숫자, `.`, `_`, `-`만 쓸 수 있고 `-`로 시작할 수 없습니다(그렇지 않으면 스크립트를 실행하지 않고 오류를 보여 줍니다).
 
 ## 동작 방식
 
-- [켜기] → `scripts/start-emulator.ps1`, [끄기] → `scripts/stop-emulator.ps1`을 worker가 분리된 자식 프로세스로 실행합니다.
+- [켜기] → `scripts/start-emulator.ps1 -Avd <고른 기기>`, [끄기] → `scripts/stop-emulator.ps1 -Avd <고른 기기>`를 worker가 분리된 자식 프로세스로 실행합니다.
   요청에는 바로 답하고, 스크립트 결과는 `emulator.changed`로 패널에 알립니다. 부팅 완료(`sys.boot_completed`)까지
   2초 간격으로 90번, 약 3분 기다립니다.
 - 에뮬레이터는 `Start-Process`로 Orca와 분리해 띄우므로 worker가 재시작돼도 꺼지지 않습니다.
 - 상태는 `adb devices`의 `emulator-<포트>` 줄과, 각 에뮬레이터에 `adb -s <serial> emu avd name`으로 물은 AVD 이름으로 판단합니다.
-  포트와 serial은 고정값(`emulator-5554` 등)을 가정하지 않고 매번 adb에서 찾습니다. 패널의 상태(꺼짐 · 부팅 중 · 켜짐)는
-  **설정한 AVD**의 상태이고, 다른 AVD의 에뮬레이터는 목록에만 보입니다.
-- 폴링하지 않습니다. 패널을 열 때, 버튼 동작 뒤, [새로고침]을 누를 때만 갱신합니다. 늦게 도착한 오래된 상태는 버립니다.
+  포트와 serial은 고정값(`emulator-5554` 등)을 가정하지 않고 매번 adb에서 찾습니다. 각 기기의 상태(꺼짐 · 부팅 중 · 켜짐)는
+  **그 AVD의 에뮬레이터**만으로 정하고, 머리글의 배지는 고른 기기의 상태입니다. 두 기기를 동시에 켜면 각자 다른 포트(serial)를 받으며,
+  이것도 adb에서 실제로 찾습니다.
+- 폴링하지 않습니다. 패널을 열 때, 버튼 동작 뒤, 스크립트가 끝났을 때, 설정이 바뀌었을 때, [새로고침]을 누를 때만 갱신합니다.
+  AVD 목록(`emulator -list-avds`)은 그중 패널을 열 때와 [새로고침] 때만 다시 읽습니다. 늦게 도착한 오래된 상태는 버립니다.
 
 ### 중복 실행 막기
 
-- 켜기·끄기가 진행 중이거나 설정한 AVD가 부팅 중·켜짐이면 [켜기]가 비활성화됩니다. 진행 중에는 [끄기]도 비활성화됩니다.
-- worker도 같은 요청을 거절합니다(패널에 안내 문구 표시). 스크립트는 실행 중에 `%TEMP%\orca-emulator-panel\job.json`
-  잠금 파일을 잡으므로, worker가 재시작돼도 진행 중인 작업을 알고, 스크립트끼리도 동시에 돌지 않습니다(`BUSY`).
+- 중복 실행 방지는 **기기별**입니다. 한 기기를 켜는 동안 다른 기기를 켜거나 끌 수 있지만, 같은 기기에는 켜기·끄기가 한 번에 하나만 돕니다.
+- 고른 기기의 켜기·끄기가 진행 중이거나 그 기기가 부팅 중·켜짐이면 [켜기]가 비활성화됩니다. 진행 중에는 [끄기]도 비활성화됩니다.
+- worker도 같은 기기에 대한 겹친 요청을 거절합니다(패널에 안내 문구 표시). 스크립트는 실행 중에
+  `%TEMP%\orca-emulator-panel\job-<AVD>.json` 잠금 파일을 잡으므로, worker가 재시작돼도 기기마다 진행 중인 작업을 알고,
+  같은 기기의 스크립트끼리도 동시에 돌지 않습니다(`BUSY`). v0.3.0이 남긴 `job.json`이 살아 있으면 모든 기기를 막습니다.
 - 같은 AVD가 다른 곳(예: Android Studio)에서 이미 켜져 있거나 부팅 중이면 다시 띄우지 않습니다(`ALREADY_RUNNING` / `ALREADY_BOOTING`).
 
 ### [끄기]가 끄는 범위
 
-- **설정한 AVD(비어 있으면 `emulator -list-avds`의 첫 번째)의 에뮬레이터만** 끕니다. 다른 AVD의 에뮬레이터는 그대로 둡니다.
+- **고른 기기(설정이 비어 있으면 `emulator -list-avds`의 첫 번째)의 에뮬레이터만** 끕니다. 함께 켜 둔 다른 기기는 그대로 둡니다.
 - **실기기(USB·무선 디버깅)는 절대 건드리지 않습니다.** serial이 `emulator-<포트>`인 것만 대상으로 삼습니다.
 - 먼저 `adb -s <serial> emu kill`로 정상 종료를 요청하고 30초 기다립니다.
 - 그래도 안 꺼지면 **그 에뮬레이터의 프로세스만** 강제 종료합니다. 대상 PID는 그 serial의 콘솔 포트를 열고 있는
@@ -101,7 +112,7 @@ AVD 이름에는 영문, 숫자, `.`, `_`, `-`만 쓸 수 있고 `-`로 시작�
 | `START_FAILED` / `EMULATOR_EXITED` | `emulator.exe`를 실행하지 못했거나 곧바로 끝남(하이퍼바이저, AVD 잠김 등) |
 | `STOPPED` / `STOPPED_FORCED` / `NOT_RUNNING` | 꺼짐 (`FORCED`는 그 에뮬레이터의 프로세스를 강제로 끝냄) |
 | `STOP_FAILED` | 강제 종료 뒤에도 꺼지지 않음 |
-| `BUSY` | 다른 켜기/끄기 스크립트가 실행 중 |
+| `BUSY` | 같은 기기의 다른 켜기/끄기 스크립트가 실행 중 |
 | `NO_SDK` | Android SDK(adb, emulator)를 찾지 못함 |
 | `NO_AVD` / `AVD_NOT_FOUND` | AVD가 없거나 설정한 이름이 없음 |
 

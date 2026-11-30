@@ -1,4 +1,4 @@
-﻿# 설정한 AVD(비면 `emulator -list-avds`의 첫 번째)의 에뮬레이터만 끈다.
+﻿# -Avd로 받은 AVD(비면 `emulator -list-avds`의 첫 번째)의 에뮬레이터만 끈다.
 # 다른 AVD의 에뮬레이터와 실기기(USB·무선)는 건드리지 않는다.
 # 마지막 줄 결과 코드:
 #   STOPPED: <AVD> (<serial>) | STOPPED_FORCED: <AVD> (<serial>) | STOP_FAILED: <AVD> (<serial>)
@@ -17,8 +17,9 @@ $adb = Join-Path $sdk 'platform-tools\adb.exe'
 $emulator = Join-Path $sdk 'emulator\emulator.exe'
 if (-not (Test-Path -LiteralPath $emulator)) { Finish "NO_SDK: $emulator" 1 }
 
-Enter-Job 'stop'
 $Avd = Resolve-Avd $emulator $Avd
+# 이 AVD의 잠금만 잡는다. 다른 AVD의 켜기·끄기와는 동시에 돌 수 있다.
+Enter-Job 'stop' $Avd
 
 $all = @(Get-Emulators $adb)
 $mine = @($all | Where-Object { $_.Avd -eq $Avd })

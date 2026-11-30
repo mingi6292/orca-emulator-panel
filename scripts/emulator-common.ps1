@@ -16,9 +16,11 @@ function Resolve-Sdk([string]$Given) {
     return $null
 }
 
-# 작업 잠금: 켜기·끄기 스크립트는 한 번에 하나만 돈다. worker가 재시작돼도 이 파일로 진행 중인 작업을 안다.
+# 작업 잠금: 한 AVD에는 켜기·끄기 스크립트가 한 번에 하나만 돈다(AVD마다 job-<AVD>.json).
+# 다른 AVD의 스크립트와는 동시에 돌 수 있다. worker가 재시작돼도 이 파일로 진행 중인 작업을 안다.
+# v0.3.0의 job.json(모든 AVD를 잡는 잠금)이 살아 있으면 그것도 존중한다.
 $script:JobDir = Join-Path $env:TEMP 'orca-emulator-panel'
-$script:JobFile = Join-Path $script:JobDir 'job.json'
+$script:JobFile = $null
 $script:HoldsJob = $false
 
 function Test-JobAlive($job) {
@@ -27,16 +29,24 @@ function Test-JobAlive($job) {
     return [bool]($p -and $p.ProcessName -like 'powershell*')
 }
 
-function Enter-Job([string]$Kind) {
+function Read-Job([string]$Path) {
+    try { return Get-Content -Raw -LiteralPath $Path -ErrorAction Stop | ConvertFrom-Json } catch { return $null }
+}
+
+# $Avd의 잠금을 잡는다. 같은 AVD의 다른 스크립트가 살아 있으면 BUSY로 끝낸다.
+function Enter-Job([string]$Kind, [string]$Avd) {
     New-Item -ItemType Directory -Force -Path $script:JobDir | Out-Null
+    $script:JobFile = Join-Path $script:JobDir "job-$Avd.json"
     for ($try = 0; $try -lt 2; $try++) {
         try {
-            # CreateNew: 이미 있으면 실패하므로 두 스크립트가 동시에 잠금을 잡을 수 없다.
+            # CreateNew: 이미 있으면 실패하므로 같은 AVD의 두 스크립트가 동시에 잠금을 잡을 수 없다.
             $stream = [System.IO.File]::Open($script:JobFile, 'CreateNew', 'Write', 'None')
-            $bytes = [System.Text.Encoding]::ASCII.GetBytes((@{ kind = $Kind; pid = $PID } | ConvertTo-Json -Compress))
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes((@{ kind = $Kind; pid = $PID; avd = $Avd } | ConvertTo-Json -Compress))
             $stream.Write($bytes, 0, $bytes.Length)
             $stream.Close()
             $script:HoldsJob = $true
+            $legacy = Read-Job (Join-Path $script:JobDir 'job.json')
+            if (Test-JobAlive $legacy) { Finish "BUSY: $($legacy.kind)" 1 }
             return
         } catch {
             $job = $null

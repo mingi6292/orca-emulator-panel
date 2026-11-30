@@ -1,7 +1,7 @@
 // Pure parsing plus the one place that starts processes. The worker imports it; tests use the
 // parsers directly and give the worker fakes instead of the process functions.
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { EmulatorDevice, EmulatorState } from './protocol'
@@ -65,12 +65,14 @@ export function parseAvdList(text: string): string[] {
 /**
  * The target AVD's state. `device` is on; any other line of that AVD (offline, authorizing) is
  * still booting. An emulator whose name adb could not tell yet and is not ready counts as booting,
- * so [켜기] stays closed until it is known. Other AVDs do not count. Without a target, every emulator counts.
+ * so [켜기] stays closed until it is known, unless `explained`: another AVD is being started and
+ * that emulator is most likely it. Other AVDs do not count. Without a target, every emulator counts.
  */
-export function stateFor(devices: readonly EmulatorDevice[], target: string): EmulatorState {
+export function stateFor(devices: readonly EmulatorDevice[], target: string, explained = false): EmulatorState {
   const mine = target ? devices.filter((d) => d.avd === target) : devices
   if (mine.some((d) => d.state === 'device')) return 'on'
-  if (mine.length > 0 || devices.some((d) => d.avd === null && d.state !== 'device')) return 'booting'
+  if (mine.length > 0) return 'booting'
+  if (!explained && devices.some((d) => d.avd === null && d.state !== 'device')) return 'booting'
   return 'off'
 }
 
@@ -146,8 +148,8 @@ const HINTS: Record<string, string> = {
   STOP_FAILED: '에뮬레이터가 꺼지지 않음',
   NO_SDK: 'Android SDK를 찾지 못함. ANDROID_HOME을 설정하거나 Android Studio로 SDK를 설치하세요',
   NO_AVD: 'AVD가 없음. Android Studio의 Device Manager에서 AVD를 만드세요',
-  AVD_NOT_FOUND: 'Orca Settings → Plugins → 에뮬레이터의 AVD 이름을 확인하세요',
-  BUSY: '다른 켜기/끄기 작업이 진행 중'
+  AVD_NOT_FOUND: 'AVD 목록에 없음. 패널의 [새로고침]으로 목록을 다시 읽거나 Orca Settings → Plugins → 에뮬레이터의 AVD 이름을 확인하세요',
+  BUSY: '같은 AVD의 다른 켜기/끄기 작업이 진행 중'
 }
 
 /** The result line plus a Korean hint for failures. */
@@ -325,18 +327,28 @@ export async function listAvds(sdk: string | null): Promise<string[]> {
   return result.error ? [] : parseAvdList(result.stdout)
 }
 
-export type Job = { kind: 'start' | 'stop'; pid: number }
+/** A script's lock: `avd` is the AVD it holds; null for a v0.3.0 lock (`job.json`), which holds every AVD. */
+export type Job = { kind: 'start' | 'stop'; pid: number; avd: string | null }
 
-/** The lock file the scripts hold while they run (`%TEMP%\orca-emulator-panel\job.json`). */
-export function jobFile(env: Env = process.env): string | null {
+/** The folder of the locks the scripts hold while they run (`%TEMP%\orca-emulator-panel`): `job-<AVD>.json`, one per AVD. */
+export function jobDir(env: Env = process.env): string | null {
   const temp = env.TEMP ?? env.TMP
-  return temp ? join(temp, 'orca-emulator-panel', 'job.json') : null
+  return temp ? join(temp, 'orca-emulator-panel') : null
 }
 
-export function parseJob(text: string): Job | null {
+/** The AVD a lock file holds: `job-Pixel_8.json` → `Pixel_8`, the v0.3.0 `job.json` → null (every AVD), anything else → undefined. */
+export function jobAvd(file: string): string | null | undefined {
+  if (file.toLowerCase() === 'job.json') return null
+  const match = /^job-(.+)\.json$/i.exec(file)
+  return match && validAvdName(match[1]) ? match[1] : undefined
+}
+
+export function parseJob(text: string, avd: string | null = null): Job | null {
   try {
-    const data = JSON.parse(text.replace(/\uFEFF/g, '')) as { kind?: unknown; pid?: unknown }
-    if ((data.kind === 'start' || data.kind === 'stop') && Number.isInteger(data.pid)) return { kind: data.kind, pid: Number(data.pid) }
+    const data = JSON.parse(text.replace(/﻿/g, '')) as { kind?: unknown; pid?: unknown; avd?: unknown }
+    if ((data.kind === 'start' || data.kind === 'stop') && Number.isInteger(data.pid)) {
+      return { kind: data.kind, pid: Number(data.pid), avd: typeof data.avd === 'string' && data.avd ? data.avd : avd }
+    }
   } catch {
     // A half-written or foreign file is no job.
   }
@@ -352,15 +364,26 @@ function alive(pid: number): boolean {
   }
 }
 
-/** A start or stop script still running, even one a previous worker started; null when none. */
-export function readJob(): Job | null {
-  const path = jobFile()
-  if (!path || !existsSync(path)) return null
-  let job: Job | null = null
+/** Start and stop scripts still running, even ones a previous worker started; empty when none. */
+export function readJobs(): Job[] {
+  const dir = jobDir()
+  if (!dir || !existsSync(dir)) return []
+  let files: string[]
   try {
-    job = parseJob(readFileSync(path, 'utf8'))
+    files = readdirSync(dir)
   } catch {
-    return null
+    return []
   }
-  return job && alive(job.pid) ? job : null
+  const jobs: Job[] = []
+  for (const file of files) {
+    const avd = jobAvd(file)
+    if (avd === undefined) continue
+    try {
+      const job = parseJob(readFileSync(join(dir, file), 'utf8'), avd)
+      if (job && alive(job.pid)) jobs.push(job)
+    } catch {
+      // A lock removed while it was read is no job.
+    }
+  }
+  return jobs
 }
