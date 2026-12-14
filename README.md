@@ -22,32 +22,57 @@
 
 ## 설치
 
-```sh
-orca plugin install mingi6292/orca-emulator-panel --json
-# 특정 버전:  orca plugin install mingi6292/orca-emulator-panel@v0.4.6 --json
-# Git URL:    orca plugin install https://github.com/mingi6292/orca-emulator-panel --json
-```
+아래 블록을 PowerShell에 **통째로 붙여 넣으면** 설치, 승인, 패널 열기까지 한 번에 끝납니다. Orca가 켜져 있고
+워크스페이스가 열려 있어야 합니다.
 
-GitHub Release에 설치 파일은 없고, 위 명령이 저장소에서 직접 설치합니다.
+> **이 블록은 권한 목록을 묻지 않고 바로 승인합니다.** 붙여 넣기 전에 아래 권한에 동의하는지 확인하세요.
+> 직접 보고 승인하려면 [확인하고 설치하기](#확인하고-설치하기)를 따르세요.
 
-### 권한 승인
-
-이 플러그인은 PowerShell과 adb를 실행해야 하므로 `trusted-worker`(내 사용자 계정 권한으로 Node.js 프로세스 실행)로
-동작합니다. 그래서 처음 설치할 때 `approval_required`(종료 코드 3)가 나오고, 아래 권한 목록과 승인 명령이 함께 표시됩니다.
-
-| 항목 | 내용 |
+| 승인되는 항목 | 내용 |
 | --- | --- |
-| 실행 수준 | `trusted-worker` — 별도 Node.js 프로세스에서 플러그인 코드를 실행 |
-| 기능(capability) | `settings:own` — 이 플러그인 자신의 설정(고른 AVD 이름)만 읽고 씀 |
+| 실행 수준 | `trusted-worker`: 별도 Node.js 프로세스에서 **내 사용자 계정 권한으로** 플러그인 코드를 실행 (PowerShell과 adb 실행에 필요) |
+| 기능(capability) | `settings:own`: 이 플러그인 자신의 설정(고른 AVD 이름)만 읽고 씀 |
 | 기여 | 사이드바 패널 1개 (`에뮬레이터`) |
 
-목록이 위와 같은지 확인한 뒤, 출력에 나온 명령을 그대로 다시 실행해 승인합니다.
-
-```sh
-orca plugin install mingi6292/orca-emulator-panel --approve <출력에 나온 지문> --json
+```powershell
+$src = 'mingi6292/orca-emulator-panel'
+$out = orca plugin install $src --json | Out-String
+$fp = [regex]::Match($out, 'ap1-[0-9a-f]+').Value
+if ($fp) {
+  orca plugin install $src --approve $fp --json
+  orca plugin list
+  orca plugin open mingi6292.emulator-panel
+} else {
+  $out
+}
 ```
 
-설치 뒤 오른쪽 사이드바의 휴대폰 아이콘을 누르면 패널이 열립니다.
+- **성공 확인:** `orca plugin list`에 `mingi6292.emulator-panel`이 `running` 또는 `idle`로 보이고, 오른쪽 사이드바에
+  에뮬레이터 패널이 열립니다. 나중에는 사이드바의 휴대폰 아이콘으로 엽니다.
+- **지문이 나오지 않으면**(`$fp`가 빔) 승인하지 않고 Orca의 응답만 출력합니다. 그 안의 오류 내용을 확인하세요.
+- **특정 버전:** 첫 줄을 `$src = 'mingi6292/orca-emulator-panel@v0.4.6'`처럼 바꿉니다. 버전을 적지 않으면 가장 새 버전 태그를
+  설치합니다.
+
+GitHub Release에 설치 파일은 없고, Orca가 저장소에서 직접 설치합니다.
+
+### 확인하고 설치하기
+
+**1번만 실행하면 설치되지 않습니다.** 2번까지 실행해야 합니다.
+
+1. 설치를 요청합니다. `approval_required`(종료 코드 3)와 함께 권한 목록, 지문(`ap1-...`), 승인 명령이 나옵니다.
+
+   ```powershell
+   orca plugin install mingi6292/orca-emulator-panel --json
+   ```
+
+2. 권한 목록이 위 표와 같은지 확인한 뒤, 지문을 넣어 승인합니다.
+
+   ```powershell
+   orca plugin install mingi6292/orca-emulator-panel --approve <출력에 나온 지문> --json
+   ```
+
+`orca plugin list`로 설치를 확인합니다. 주소 자리에는 `mingi6292/orca-emulator-panel@v0.4.6`(특정 버전)이나
+`https://github.com/mingi6292/orca-emulator-panel`(Git URL)도 쓸 수 있고, 1번과 2번에 같은 주소를 씁니다.
 
 ## 기기(AVD) 고르기
 
